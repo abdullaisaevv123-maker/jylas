@@ -7,8 +7,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AddCircle
 import androidx.compose.material.icons.filled.DirectionsCar
@@ -20,6 +25,7 @@ import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Payments
 import androidx.compose.material.icons.outlined.Person
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -29,6 +35,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -43,6 +50,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -57,17 +66,19 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.example.auth.attemptAutoSignIn
 import com.example.auth.signOutFromGoogle
 import com.example.data.MashinaRepository
 import com.example.data.UiState
 import com.example.ui.MashinaViewModel
-import com.example.ui.screens.AuthScreen
 import com.example.ui.screens.CarDetailScreen
 import com.example.ui.screens.FavoritesScreen
+import com.example.ui.screens.GoogleSignInActionButton
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.PaymentsScreen
 import com.example.ui.screens.PostCarScreen
 import com.example.ui.screens.ProfileScreen
+import com.example.ui.screens.SignInRequiredScreen
 import com.example.ui.theme.MashinaKGTheme
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -112,6 +123,9 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun MashinaAppRoot() {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val credentialManager = remember(context) { CredentialManager.create(context) }
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
 
     DisposableEffect(Unit) {
@@ -122,24 +136,40 @@ fun MashinaAppRoot() {
         onDispose { Firebase.auth.removeAuthStateListener(listener) }
     }
 
-    val user = currentUser
-    if (user == null) {
-        AuthScreen(onAuthSuccess = { currentUser = Firebase.auth.currentUser })
-    } else {
-        key(user.uid) {
-            AuthenticatedMashinaApp(user = user)
+    // Quietly restore an already-authorized Google session without blocking guest browsing
+    LaunchedEffect(Unit) {
+        if (currentUser == null) {
+            attemptAutoSignIn(
+                context = context,
+                credentialManager = credentialManager,
+                onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+                onUnauthenticated = {},
+                scope = scope,
+            )
         }
+    }
+
+    val sessionKey = currentUser?.uid ?: "guest"
+    key(sessionKey) {
+        MashinaMarketplaceApp(
+            user = currentUser,
+            onUserChanged = { currentUser = Firebase.auth.currentUser },
+        )
     }
 }
 
 @Composable
-private fun AuthenticatedMashinaApp(user: FirebaseUser) {
+private fun MashinaMarketplaceApp(
+    user: FirebaseUser?,
+    onUserChanged: () -> Unit,
+) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    val sessionKey = user?.uid ?: "guest"
 
     val viewModel: MashinaViewModel = viewModel(
-        key = user.uid,
+        key = sessionKey,
         factory = viewModelFactory {
             initializer {
                 val app = checkNotNull(this[APPLICATION_KEY]) {
@@ -149,7 +179,7 @@ private fun AuthenticatedMashinaApp(user: FirebaseUser) {
                 val db = FirebaseFirestore.getInstance(databaseId)
                 MashinaViewModel(
                     repository = MashinaRepository(db),
-                    currentUserId = user.uid,
+                    currentUserId = user?.uid,
                 )
             }
         }
@@ -171,6 +201,7 @@ private fun AuthenticatedMashinaApp(user: FirebaseUser) {
     val isSubmittingCar by viewModel.isSubmittingCar.collectAsStateWithLifecycle()
     val isProcessingPayment by viewModel.isProcessingPayment.collectAsStateWithLifecycle()
     val lastCheckoutUrl by viewModel.lastCheckoutUrl.collectAsStateWithLifecycle()
+    val signInPromptReason by viewModel.signInPromptReason.collectAsStateWithLifecycle()
 
     LaunchedEffect(viewModel) {
         viewModel.messages.collect { msg ->
@@ -253,12 +284,13 @@ private fun AuthenticatedMashinaApp(user: FirebaseUser) {
                 navController = navController,
                 startDestination = ROUTE_HOME,
             ) {
+                // PUBLIC: Browse all ACTIVE ads freely without signing in
                 composable(ROUTE_HOME) {
                     HomeScreen(
                         carsState = filteredCarsState,
                         filter = filter,
                         favoriteIds = favoriteIds,
-                        currentUserId = user.uid,
+                        currentUserId = user?.uid.orEmpty(),
                         onUpdateFilter = viewModel::updateFilter,
                         onResetFilters = viewModel::resetFilters,
                         onCarClick = { car -> navController.navigate("car_detail/${car.id}") },
@@ -270,90 +302,137 @@ private fun AuthenticatedMashinaApp(user: FirebaseUser) {
                     )
                 }
 
+                // FAVORITES: Prompts sign-in when guest
                 composable(ROUTE_FAVORITES) {
-                    FavoritesScreen(
-                        favoritesState = favoritesState,
-                        onOpenCar = { carId -> navController.navigate("car_detail/$carId") },
-                        onRemoveFavorite = viewModel::removeFavorite,
-                        onExploreClick = { navigateTab(ROUTE_HOME) },
-                    )
+                    if (user == null) {
+                        SignInRequiredScreen(
+                            title = "Сүйүктүүлөр",
+                            subtitle = "Жаккан унааларды сактап, кийин тез табуу үчүн Google аккаунтуңуз менен кириңиз.",
+                            icon = Icons.Filled.Favorite,
+                            onAuthSuccess = onUserChanged,
+                            onContinueBrowsing = { navigateTab(ROUTE_HOME) },
+                        )
+                    } else {
+                        FavoritesScreen(
+                            favoritesState = favoritesState,
+                            onOpenCar = { carId -> navController.navigate("car_detail/$carId") },
+                            onRemoveFavorite = viewModel::removeFavorite,
+                            onExploreClick = { navigateTab(ROUTE_HOME) },
+                        )
+                    }
                 }
 
+                // POST CAR: Prompts sign-in when guest
                 composable(ROUTE_POST) {
-                    PostCarScreen(
-                        editingCar = editingCar,
-                        userProfile = (userProfileState as? UiState.Success)?.data,
-                        fallbackSellerName = user.displayName ?: "Сатуучу",
-                        isCloudinaryConfigured = viewModel.cloudinaryService.isConfigured,
-                        isUploadingPhotos = isUploadingPhotos,
-                        isSubmitting = isSubmittingCar,
-                        onUploadPhotos = { uris, onDone ->
-                            viewModel.uploadPhotosToCloudinary(context, uris, onDone)
-                        },
-                        onSubmit = { car, editId ->
-                            viewModel.saveCarListing(car, editId) { savedId ->
-                                navController.navigate("car_detail/$savedId") {
-                                    popUpTo(ROUTE_HOME)
+                    if (user == null) {
+                        SignInRequiredScreen(
+                            title = "Жарыя жайгаштыруу",
+                            subtitle = "Унаа тууралуу жарыя кошуу жана Cloudinary'ге сүрөт жүктөө үчүн Google аккаунтуңуз менен кириңиз.",
+                            icon = Icons.Filled.AddCircle,
+                            onAuthSuccess = onUserChanged,
+                            onContinueBrowsing = { navigateTab(ROUTE_HOME) },
+                        )
+                    } else {
+                        PostCarScreen(
+                            editingCar = editingCar,
+                            userProfile = (userProfileState as? UiState.Success)?.data,
+                            fallbackSellerName = user.displayName ?: "Сатуучу",
+                            isCloudinaryConfigured = viewModel.cloudinaryService.isConfigured,
+                            isUploadingPhotos = isUploadingPhotos,
+                            isSubmitting = isSubmittingCar,
+                            onUploadPhotos = { uris, onDone ->
+                                viewModel.uploadPhotosToCloudinary(context, uris, onDone)
+                            },
+                            onSubmit = { car, editId ->
+                                viewModel.saveCarListing(car, editId) { savedId ->
+                                    navController.navigate("car_detail/$savedId") {
+                                        popUpTo(ROUTE_HOME)
+                                    }
                                 }
-                            }
-                        },
-                        onCancelEdit = {
-                            viewModel.startEditingCar(null)
-                            navigateTab(ROUTE_HOME)
-                        },
-                    )
+                            },
+                            onCancelEdit = {
+                                viewModel.startEditingCar(null)
+                                navigateTab(ROUTE_HOME)
+                            },
+                        )
+                    }
                 }
 
+                // FINIK PAYMENTS: Prompts sign-in when guest
                 composable(ROUTE_PAYMENTS) {
-                    PaymentsScreen(
-                        myCarsState = myCarsState,
-                        paymentsState = paymentsState,
-                        preselectedCarId = selectedBoostCarId,
-                        isFinikConfigured = viewModel.finikPaymentService.isConfigured,
-                        isProcessing = isProcessingPayment,
-                        onCreatePayment = viewModel::initiateFinikPayment,
-                        onConfirmSandbox = viewModel::confirmSandboxPayment,
-                        onCancelPayment = viewModel::cancelPayment,
-                        onAddCarClick = {
-                            viewModel.startEditingCar(null)
-                            navigateTab(ROUTE_POST)
-                        },
-                    )
+                    if (user == null) {
+                        SignInRequiredScreen(
+                            title = "Finik төлөмдөр",
+                            subtitle = "Жарыяңызды VIP же ТОП кылып Finik QR аркылуу алдыга чыгаруу үчүн Google аккаунтуңуз менен кириңиз.",
+                            icon = Icons.Filled.Payments,
+                            onAuthSuccess = onUserChanged,
+                            onContinueBrowsing = { navigateTab(ROUTE_HOME) },
+                        )
+                    } else {
+                        PaymentsScreen(
+                            myCarsState = myCarsState,
+                            paymentsState = paymentsState,
+                            preselectedCarId = selectedBoostCarId,
+                            isFinikConfigured = viewModel.finikPaymentService.isConfigured,
+                            isProcessing = isProcessingPayment,
+                            onCreatePayment = viewModel::initiateFinikPayment,
+                            onConfirmSandbox = viewModel::confirmSandboxPayment,
+                            onCancelPayment = viewModel::cancelPayment,
+                            onAddCarClick = {
+                                viewModel.startEditingCar(null)
+                                navigateTab(ROUTE_POST)
+                            },
+                        )
+                    }
                 }
 
+                // PROFILE: Prompts sign-in when guest
                 composable(ROUTE_PROFILE) {
-                    ProfileScreen(
-                        userProfile = (userProfileState as? UiState.Success)?.data,
-                        authDisplayName = user.displayName ?: "Колдонуучу",
-                        authEmail = user.email,
-                        authPhotoUrl = user.photoUrl?.toString(),
-                        myCarsState = myCarsState,
-                        favoriteIds = favoriteIds,
-                        isCloudinaryConfigured = viewModel.cloudinaryService.isConfigured,
-                        isFinikConfigured = viewModel.finikPaymentService.isConfigured,
-                        onSaveProfile = viewModel::updateProfile,
-                        onCarClick = { car -> navController.navigate("car_detail/${car.id}") },
-                        onToggleFavorite = viewModel::toggleFavorite,
-                        onBoostCar = { car ->
-                            viewModel.selectCarForBoost(car.id)
-                            navigateTab(ROUTE_PAYMENTS)
-                        },
-                        onAddCarClick = {
-                            viewModel.startEditingCar(null)
-                            navigateTab(ROUTE_POST)
-                        },
-                        onSignOut = {
-                            signOutFromGoogle(credentialManager, scope)
-                        },
-                    )
+                    if (user == null) {
+                        SignInRequiredScreen(
+                            title = "Жеке кабинет",
+                            subtitle = "Өз жарыяларыңызды башкаруу, профиль маалыматтарын сактоо жана Finik төлөм тарыхын көрүү үчүн Google аккаунтуңуз менен кириңиз.",
+                            icon = Icons.Filled.Person,
+                            onAuthSuccess = onUserChanged,
+                            onContinueBrowsing = { navigateTab(ROUTE_HOME) },
+                        )
+                    } else {
+                        ProfileScreen(
+                            userProfile = (userProfileState as? UiState.Success)?.data,
+                            authDisplayName = user.displayName ?: "Колдонуучу",
+                            authEmail = user.email,
+                            authPhotoUrl = user.photoUrl?.toString(),
+                            myCarsState = myCarsState,
+                            favoriteIds = favoriteIds,
+                            isCloudinaryConfigured = viewModel.cloudinaryService.isConfigured,
+                            isFinikConfigured = viewModel.finikPaymentService.isConfigured,
+                            onSaveProfile = viewModel::updateProfile,
+                            onCarClick = { car -> navController.navigate("car_detail/${car.id}") },
+                            onToggleFavorite = viewModel::toggleFavorite,
+                            onBoostCar = { car ->
+                                viewModel.selectCarForBoost(car.id)
+                                navigateTab(ROUTE_PAYMENTS)
+                            },
+                            onAddCarClick = {
+                                viewModel.startEditingCar(null)
+                                navigateTab(ROUTE_POST)
+                            },
+                            onSignOut = {
+                                signOutFromGoogle(credentialManager, scope) {
+                                    onUserChanged()
+                                    navigateTab(ROUTE_HOME)
+                                }
+                            },
+                        )
+                    }
                 }
 
+                // PUBLIC DETAIL: Guests can inspect specs, photos, and call seller directly
                 composable(
                     route = ROUTE_CAR_DETAIL,
                     arguments = listOf(navArgument("carId") { type = NavType.StringType }),
                 ) { backStackEntry ->
                     val carId = backStackEntry.arguments?.getString("carId").orEmpty()
-                    // Recompose when lists update
                     val activeCars = (filteredCarsState as? UiState.Success)?.data.orEmpty()
                     val mineCars = (myCarsState as? UiState.Success)?.data.orEmpty()
                     val car = activeCars.firstOrNull { it.id == carId }
@@ -363,7 +442,7 @@ private fun AuthenticatedMashinaApp(user: FirebaseUser) {
                     CarDetailScreen(
                         car = car,
                         isFavorite = favoriteIds.contains(carId),
-                        isOwner = car?.userId == user.uid,
+                        isOwner = user != null && car?.userId == user.uid,
                         onBack = { navController.popBackStack() },
                         onToggleFavorite = viewModel::toggleFavorite,
                         onEdit = { target ->
@@ -382,5 +461,39 @@ private fun AuthenticatedMashinaApp(user: FirebaseUser) {
                 }
             }
         }
+    }
+
+    // Inline Google Sign-In Dialog when a guest taps a protected action (e.g. Favorite heart)
+    if (signInPromptReason != null && user == null) {
+        var dialogError by remember { mutableStateOf<String?>(null) }
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissSignInPrompt() },
+            shape = RoundedCornerShape(20.dp),
+            title = { Text("Аккаунт менен кирүү", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(signInPromptReason.orEmpty(), style = MaterialTheme.typography.bodyMedium)
+                    if (dialogError != null) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(dialogError.orEmpty(), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    GoogleSignInActionButton(
+                        onAuthSuccess = {
+                            dialogError = null
+                            viewModel.dismissSignInPrompt()
+                            onUserChanged()
+                        },
+                        onAuthError = { dialogError = it },
+                    )
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissSignInPrompt() }) {
+                    Text("Кийинчерээк")
+                }
+            },
+        )
     }
 }

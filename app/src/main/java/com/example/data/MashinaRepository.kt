@@ -28,8 +28,8 @@ class MashinaRepository(
     // --- Real-time Observation Streams ---
 
     fun observeActiveCars(): Flow<List<CarListing>> = flow {
-        val uid = requireUserId()
         val path = "cars"
+        val currentUid = auth.currentUser?.uid
         emitAll(
             db.collection(path)
                 .whereEqualTo("status", "ACTIVE")
@@ -38,7 +38,11 @@ class MashinaRepository(
                     snapshot.toObjects(CarListing::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
                 }
                 .catch { error ->
-                    logStreamErrorIfActive(uid, error, OperationType.LIST, path)
+                    if (currentUid != null) {
+                        logStreamErrorIfActive(currentUid, error, OperationType.LIST, path)
+                    } else {
+                        handleFirestoreError(error, OperationType.LIST, path)
+                    }
                     throw error
                 }
         )

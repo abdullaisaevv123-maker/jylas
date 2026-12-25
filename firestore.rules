@@ -198,11 +198,11 @@ service cloud.firestore {
 
     // --- /cars/{carId} (Marketplace Catalog) ---
     match /cars/{carId} {
-      allow get: if isSignedIn() && isValidId(carId) &&
-                    (existing().status == 'ACTIVE' || existing().userId == request.auth.uid);
+      allow get: if isValidId(carId) &&
+                    (existing().status == 'ACTIVE' || (isSignedIn() && existing().userId == request.auth.uid));
 
-      allow list: if isSignedIn() &&
-                     (resource.data.status == 'ACTIVE' || resource.data.userId == request.auth.uid);
+      allow list: if resource.data.status == 'ACTIVE' ||
+                     (isSignedIn() && resource.data.userId == request.auth.uid);
 
       allow create: if isSignedIn() &&
                        isValidId(carId) &&

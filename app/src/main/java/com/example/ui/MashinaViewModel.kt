@@ -30,13 +30,14 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class MashinaViewModel(
     private val repository: MashinaRepository,
-    val currentUserId: String,
+    val currentUserId: String?,
     val cloudinaryService: CloudinaryService = CloudinaryService(),
     val finikPaymentService: FinikPaymentService = FinikPaymentService(),
 ) : ViewModel() {
@@ -65,9 +66,15 @@ class MashinaViewModel(
     private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 4)
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
+    private val _signInPromptReason = MutableStateFlow<String?>(null)
+    val signInPromptReason: StateFlow<String?> = _signInPromptReason.asStateFlow()
+
+    val isSignedIn: Boolean
+        get() = !currentUserId.isNullOrBlank()
+
     init {
         val authUser = Firebase.auth.currentUser
-        if (authUser != null) {
+        if (authUser != null && currentUserId == authUser.uid) {
             viewModelScope.launch {
                 repository.ensureUserProfile(
                     displayName = authUser.displayName ?: "Колдонуучу",
@@ -93,19 +100,27 @@ class MashinaViewModel(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
 
-    val myCarsState: StateFlow<UiState<List<CarListing>>> = repository.observeMyCars(currentUserId)
-        .map<List<CarListing>, UiState<List<CarListing>>> { UiState.Success(it) }
-        .catch { error ->
-            handleFlowError("observeMyCars", error) { msg -> emit(UiState.Error(msg)) }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+    val myCarsState: StateFlow<UiState<List<CarListing>>> =
+        if (!currentUserId.isNullOrBlank()) {
+            repository.observeMyCars(currentUserId)
+                .map<List<CarListing>, UiState<List<CarListing>>> { UiState.Success(it) }
+                .catch { error ->
+                    handleFlowError("observeMyCars", error) { msg -> emit(UiState.Error(msg)) }
+                }
+        } else {
+            flowOf(UiState.Success(emptyList()))
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), if (isSignedIn) UiState.Loading else UiState.Success(emptyList()))
 
-    val favoritesState: StateFlow<UiState<List<FavoriteCar>>> = repository.observeFavorites(currentUserId)
-        .map<List<FavoriteCar>, UiState<List<FavoriteCar>>> { UiState.Success(it) }
-        .catch { error ->
-            handleFlowError("observeFavorites", error) { msg -> emit(UiState.Error(msg)) }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+    val favoritesState: StateFlow<UiState<List<FavoriteCar>>> =
+        if (!currentUserId.isNullOrBlank()) {
+            repository.observeFavorites(currentUserId)
+                .map<List<FavoriteCar>, UiState<List<FavoriteCar>>> { UiState.Success(it) }
+                .catch { error ->
+                    handleFlowError("observeFavorites", error) { msg -> emit(UiState.Error(msg)) }
+                }
+        } else {
+            flowOf(UiState.Success(emptyList()))
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), if (isSignedIn) UiState.Loading else UiState.Success(emptyList()))
 
     val favoriteIds: StateFlow<Set<String>> = favoritesState
         .map { state ->
@@ -113,19 +128,27 @@ class MashinaViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptySet())
 
-    val paymentsState: StateFlow<UiState<List<PaymentOrder>>> = repository.observePayments(currentUserId)
-        .map<List<PaymentOrder>, UiState<List<PaymentOrder>>> { UiState.Success(it) }
-        .catch { error ->
-            handleFlowError("observePayments", error) { msg -> emit(UiState.Error(msg)) }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+    val paymentsState: StateFlow<UiState<List<PaymentOrder>>> =
+        if (!currentUserId.isNullOrBlank()) {
+            repository.observePayments(currentUserId)
+                .map<List<PaymentOrder>, UiState<List<PaymentOrder>>> { UiState.Success(it) }
+                .catch { error ->
+                    handleFlowError("observePayments", error) { msg -> emit(UiState.Error(msg)) }
+                }
+        } else {
+            flowOf(UiState.Success(emptyList()))
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), if (isSignedIn) UiState.Loading else UiState.Success(emptyList()))
 
-    val userProfileState: StateFlow<UiState<UserProfile?>> = repository.observeUserProfile(currentUserId)
-        .map<UserProfile?, UiState<UserProfile?>> { UiState.Success(it) }
-        .catch { error ->
-            handleFlowError("observeUserProfile", error) { msg -> emit(UiState.Error(msg)) }
-        }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), UiState.Loading)
+    val userProfileState: StateFlow<UiState<UserProfile?>> =
+        if (!currentUserId.isNullOrBlank()) {
+            repository.observeUserProfile(currentUserId)
+                .map<UserProfile?, UiState<UserProfile?>> { UiState.Success(it) }
+                .catch { error ->
+                    handleFlowError("observeUserProfile", error) { msg -> emit(UiState.Error(msg)) }
+                }
+        } else {
+            flowOf(UiState.Success(null))
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), if (isSignedIn) UiState.Loading else UiState.Success(null))
 
     private suspend fun handleFlowError(
         tag: String,
@@ -287,7 +310,19 @@ class MashinaViewModel(
         }
     }
 
+    fun requestSignIn(reason: String) {
+        _signInPromptReason.value = reason
+    }
+
+    fun dismissSignInPrompt() {
+        _signInPromptReason.value = null
+    }
+
     fun toggleFavorite(car: CarListing) {
+        if (!isSignedIn) {
+            _signInPromptReason.value = "Унааны сүйүктүүлөргө сактоо үчүн Google аккаунтуңуз менен кириңиз."
+            return
+        }
         val isFav = favoriteIds.value.contains(car.id)
         viewModelScope.launch {
             repository.toggleFavorite(car, isFav)

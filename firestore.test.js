@@ -85,10 +85,23 @@ beforeEach(async () => {
   if (testEnv) await testEnv.clearFirestore();
 });
 
-test("Unauthenticated user: denied all reads and writes", async () => {
+test("Unauthenticated user: can browse ACTIVE cars, denied writes and private data", async () => {
+  await testEnv.withSecurityRulesDisabled(async (context) => {
+    await context.firestore().collection("cars").doc("public_active").set(validCarPayload(ALICE_UID));
+    await context.firestore().collection("cars").doc("private_sold").set(validCarPayload(ALICE_UID, { status: "SOLD" }));
+  });
+
   const unauthDb = testEnv.unauthenticatedContext().firestore();
-  await assertFails(unauthDb.collection("cars").where("status", "==", "ACTIVE").get());
+  // Guests CAN browse ACTIVE cars
+  await assertSucceeds(unauthDb.collection("cars").where("status", "==", "ACTIVE").get());
+  await assertSucceeds(unauthDb.collection("cars").doc("public_active").get());
+
+  // Guests CANNOT run unfiltered query, read SOLD cars, read profiles, or write anything
+  await assertFails(unauthDb.collection("cars").get());
+  await assertFails(unauthDb.collection("cars").doc("private_sold").get());
   await assertFails(unauthDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("favorites").get());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("payments").get());
   await assertFails(unauthDb.collection("cars").doc("car_1").set(validCarPayload(ALICE_UID)));
 });
 

@@ -52,6 +52,8 @@ jobs:
 
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
 
       - name: Prepare debug keystore (matches Firebase SHA-1)
         run: |
@@ -99,11 +101,15 @@ jobs:
           write_var "FINIK_WEBHOOK_URL" "$FINIK_WEBHOOK_URL"
           write_var "FINIK_REDIRECT_URL" "$FINIK_REDIRECT_URL"
 
-      - name: Grant execute permission for gradlew
-        run: chmod +x gradlew
-
       - name: Build Debug APK
-        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
+        run: |
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+            ./gradlew :app:assembleDebug --no-daemon --stacktrace
+          else
+            echo "gradlew not found; using Gradle from setup-gradle"
+            gradle :app:assembleDebug --no-daemon --stacktrace
+          fi
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
