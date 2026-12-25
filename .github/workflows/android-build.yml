@@ -83,7 +83,11 @@ jobs:
           FINIK_WEBHOOK_URL: ${{ secrets.FINIK_WEBHOOK_URL }}
           FINIK_REDIRECT_URL: ${{ secrets.FINIK_REDIRECT_URL }}
         run: |
-          cp .env.example .env
+          if [ -f .env.example ]; then
+            cp .env.example .env
+          else
+            touch .env
+          fi
           write_var() {
             local key="$1"
             local val="$2"
@@ -103,12 +107,13 @@ jobs:
 
       - name: Build Debug APK
         run: |
+          GRADLE_ARGS=":app:assembleDebug --no-daemon --console=plain --no-configuration-cache -Dorg.gradle.jvmargs=-Xmx3g"
           if [ -f gradlew ]; then
             chmod +x gradlew
-            ./gradlew :app:assembleDebug --no-daemon --stacktrace
+            ./gradlew $GRADLE_ARGS
           else
             echo "gradlew not found; using Gradle from setup-gradle"
-            gradle :app:assembleDebug --no-daemon --stacktrace
+            gradle $GRADLE_ARGS
           fi
 
       - name: Upload APK artifact
