@@ -105,6 +105,53 @@ jobs:
           write_var "FINIK_WEBHOOK_URL" "$FINIK_WEBHOOK_URL"
           write_var "FINIK_REDIRECT_URL" "$FINIK_REDIRECT_URL"
 
+      - name: Prepare app/google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s\n' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+            echo "Wrote app/google-services.json from GOOGLE_SERVICES_JSON secret"
+          elif [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | base64 -d > app/google-services.json
+            echo "Wrote app/google-services.json from GOOGLE_SERVICES_JSON_BASE64 secret"
+          elif [ ! -f app/google-services.json ]; then
+            echo "::warning::app/google-services.json is missing. Add GOOGLE_SERVICES_JSON in GitHub Secrets for live Firebase and Google Sign-In. Generating CI placeholder so APK compiles."
+            cat > app/google-services.json <<'EOF'
+          {
+            "project_info": {
+              "project_number": "000000000000",
+              "project_id": "ci-placeholder-project"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:000000000000:android:0000000000000000000000",
+                  "android_client_info": {
+                    "package_name": "com.aistudio.mashinakg.qxmrpv"
+                  }
+                },
+                "oauth_client": [
+                  {
+                    "client_id": "ci-placeholder-web-client-id",
+                    "client_type": 3
+                  }
+                ],
+                "api_key": [
+                  {
+                    "current_key": "ci-placeholder-api-key"
+                  }
+                ]
+              }
+            ],
+            "configuration_version": "1"
+          }
+          EOF
+          else
+            echo "Using committed app/google-services.json"
+          fi
+
       - name: Build Debug APK
         run: |
           GRADLE_ARGS=":app:assembleDebug --no-daemon --console=plain --no-configuration-cache -Dorg.gradle.jvmargs=-Xmx3g"
